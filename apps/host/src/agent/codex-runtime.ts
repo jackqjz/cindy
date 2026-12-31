@@ -180,6 +180,7 @@ export function createHostCodexRuntime(options: {
   config: ReturnType<typeof createHostProviderConfig>;
   modelAccess: ReturnType<typeof createHostModelAccess>;
   groupStorage: HostProviderGroupReads;
+  fastPolicies?: ReturnType<typeof createHostSubscriptionFastPolicies>;
   mcp: ReturnType<typeof createHostMcpRuntime>;
   publish(channel: string, payload: unknown): void;
   isProfileHeld?: () => boolean;
@@ -190,7 +191,7 @@ export function createHostCodexRuntime(options: {
   const current = () => !closed && owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
   const check = () => { if (!current()) throw new Error('CODEX_RUNTIME_OWNER_CHANGED'); };
   const publish = (channel: string, payload: unknown) => { if (current()) options.publish(channel, payload); };
-  const { policies, requestPolicy } = createHostSubscriptionFastPolicies(options.groupStorage);
+  const { policies, requestPolicy } = options.fastPolicies ?? createHostSubscriptionFastPolicies(options.groupStorage);
   const xai = createXaiAuthInvalidationHost(options.config.grok);
   const usage = createXaiRateLimitPublisher(publish);
   xai.setXaiAuthInvalidatedHandler(id => {

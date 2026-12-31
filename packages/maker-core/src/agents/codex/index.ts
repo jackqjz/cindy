@@ -5440,6 +5440,7 @@ assertRouteCurrent();
       },
     };
     let serviceTierMutationGeneration = 0;
+    let dispatchedServiceTierGeneration = 0;
     const vo: Record<string, unknown> = { ...(opts.vendorOptions ?? {}) };
     const imQuery = opts.readOnlyTools && !reviewMode && !opts.botRuntimeProfile && !opts[LOCAL_AGENT_CLIENT]
       && !opts.remoteHostId && !opts.deviceHosted
@@ -7829,14 +7830,33 @@ assertRouteCurrent();
       settingsUpdateChain = operation.then(() => undefined, () => undefined);
       return operation;
     };
-    const pushThreadSettings = (patch: Omit<ThreadSettingsUpdateParams, 'threadId'>, requireApplied = false): Promise<void> => {
-      if (!threadId || closed) return Promise.resolve();
+    const pushThreadSettings = (
+      patch: Omit<ThreadSettingsUpdateParams, 'threadId'>,
+      requireApplied = false,
+      serviceTierGeneration = Object.hasOwn(patch, 'serviceTier') ? serviceTierMutationGeneration : undefined,
+    ): Promise<void> => {
+      const markServiceTierDispatched = () => {
+        if (serviceTierGeneration !== undefined && serviceTierGeneration > dispatchedServiceTierGeneration) {
+          dispatchedServiceTierGeneration = serviceTierGeneration;
+        }
+      };
+      if (!threadId || closed) {
+        markServiceTierDispatched();
+        return Promise.resolve();
+      }
       const run = settingsUpdateChain.then(async () => {
-        if (!threadId || closed) return;
-        if (skipIfStaleHost('thread/settings/update')) return;
+        if (!threadId || closed) {
+          markServiceTierDispatched();
+          return;
+        }
+        if (skipIfStaleHost('thread/settings/update')) {
+          markServiceTierDispatched();
+          return;
+        }
         try {
           const effectivePatch = opts.fastModePolicy?.isAllowed() === false ? { ...patch, serviceTier: null } : patch;
           if (hosted) unconfirmedHostedSettingsWrite = true;
+          markServiceTierDispatched();
           await host.request<ThreadSettingsUpdateResponse>(Method.ThreadSettingsUpdate, { threadId, ...effectivePatch });
         } catch (e) {
           const mustApplyNative = requireApplied && !hostUsesCodexProxy;
@@ -13438,9 +13458,15 @@ assertRouteCurrent();
       threadSettingsUpdated: (params) => {
         const s = params.threadSettings;
         hostedSettingsConfirmation?.(params.threadId, s);
+        if (threadId && params.threadId !== threadId) return;
         const before = serviceTierState.value ?? null;
         const beforeModel = mutableModel;
-        serviceTierState.value = normalizeServiceTier(s.serviceTier) ?? null;
+        if (
+          Object.hasOwn(s, 'serviceTier') &&
+          dispatchedServiceTierGeneration === serviceTierMutationGeneration
+        ) {
+          serviceTierState.value = normalizeServiceTier(s.serviceTier) ?? null;
+        }
         if (typeof s.model === 'string' && s.model) mutableModel = s.model;
         if (mutableModel !== beforeModel) {
           refreshCodexAutoReviewerRoute(params.threadId);
@@ -14122,6 +14148,7 @@ assertRouteCurrent();
         }
         const collaborationMode = collaborationModeForTurn(requestedPlanTurn, continuePlanCycleThisTurn);
         const turnStartsInPlanMode = collaborationMode?.mode === 'plan';
+        let turnStartServiceTierGeneration = serviceTierMutationGeneration;
         const turnParams: TurnStartParams = {
           threadId,
           input: turnInput,
@@ -14221,9 +14248,14 @@ assertRouteCurrent();
               if (startEntry) startEntry.serviceTier = acceptedServiceTier;
               const origin = turnOriginByTurnId.get(resp.turn.id);
               if (origin) origin.serviceTier = acceptedServiceTier;
-              serviceTierState.value = acceptedServiceTier;
+              if (turnStartServiceTierGeneration === serviceTierMutationGeneration) {
+                serviceTierState.value = acceptedServiceTier;
+              } else {
+                void pushThreadSettings({ serviceTier: serviceTierState.value ?? null });
+              }
               log.debug('turn/start response serviceTier', {
                 turnId: resp.turn.id,
+                acceptedServiceTier,
                 serviceTier: serviceTierState.value,
                 fastMode: fastModeFromServiceTier(serviceTierState.value),
                 note: 'serviceTier calibrated before buffered turn replay',
@@ -14485,6 +14517,7 @@ assertRouteCurrent();
               } else {
                 delete turnParams.serviceTier;
               }
+              turnStartServiceTierGeneration = serviceTierMutationGeneration;
               if (turnParams.collaborationMode) {
                 turnParams.collaborationMode.settings.model = mutableModel;
                 turnParams.collaborationMode.settings.reasoning_effort =

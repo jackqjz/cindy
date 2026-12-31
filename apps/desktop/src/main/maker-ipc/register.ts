@@ -14281,6 +14281,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps = {
     enableFailedSwitchWithdrawal: true,
     cancelPendingRemoteStart,
+    createSubscriptionFastPolicy: (...args) => createSubscriptionFastPolicy(...args),
     readOwnerGeneration: () => getActiveAppSession().generation,
     resolveHandoffWindow: ({ sessionId, agent, model, providerId, agentDeviceId }) =>
       resolveDesktopHandoffWindow(sessionId, { agentKind: agent, model, providerId, agentDeviceId }),
@@ -29612,6 +29613,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     listSshCodexProviders,
     getCodexProxyAuthInjectionState,
     recordSessionContextSnapshot,
+    createSubscriptionFastPolicy: (...args) => createSubscriptionFastPolicy(...args),
   }));
   recoverRenamedSessionModelOnSend = createRecoverRenamedSessionModelOnSend({
     agentSwitchPending, getDesktopProviderService, readSessionRuntimeProfiles, handleSetModel,

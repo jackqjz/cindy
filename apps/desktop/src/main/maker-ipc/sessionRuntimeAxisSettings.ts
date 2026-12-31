@@ -1,6 +1,6 @@
 import { assertStandardSpeedHonored } from './pluginEngineSessionAdmission.js';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
-import { effectiveSourceIdForModel, findCatalogModel, supportsSubscriptionFastPolicy } from '@cindy/model-providers';
+import { effectiveSourceIdForModel, findCatalogModel, NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS, supportsSubscriptionFastPolicy } from '@cindy/model-providers';
 import type { Maker } from '@cindy/maker-core';
 import { eq } from 'drizzle-orm';
 import { isIpcError } from '../../shared/ipc-errors.js';
@@ -570,21 +570,45 @@ export function createSetSessionFastMode(ports: {
         );
       }
       const userIntent = agentSwitchPending.get(sessionId);
-      const isFastAllowed = (target: { providerId?: string | null; agentDeviceId?: string | null }) =>
-        !!target.agentDeviceId || createSubscriptionFastPolicy(sessionId, () => target.providerId).isAllowed();
+      const resolvePolicyProviderId = (target: { providerId?: string | null; agentKind?: string | null }) =>
+        target.providerId
+        ?? getSessionProvider(sessionId)
+        ?? (target.agentKind === 'codex'
+          ? NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS.codex
+          : target.agentKind === 'claude-code' || target.agentKind === 'cc'
+            ? NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS.claude
+            : null);
+      const isFastAllowed = (target: { providerId?: string | null; agentDeviceId?: string | null; agentKind?: string | null }) =>
+        !!target.agentDeviceId || createSubscriptionFastPolicy(sessionId, () => resolvePolicyProviderId(target)).isAllowed();
+      const releaseFastSuppression = (
+        target: { providerId?: string | null; agentDeviceId?: string | null; agentKind?: string | null },
+        nextSpeed: boolean | 'ultrafast',
+      ) => {
+        if (!nextSpeed || target.agentDeviceId) return;
+        const policy = createSubscriptionFastPolicy(sessionId, () => resolvePolicyProviderId(target));
+        if (policy.isAllowed()) policy.onFastModeChanged?.(nextSpeed);
+      };
       if (!isUserPendingAgentSwitchIntent(userIntent) && await updateDeferredRouteFastMode?.(
         sessionId, enabled, () => {
           assertOwnerCurrent();
           assertSharedTaskCurrent.admit();
         }, isFastAllowed, runtimeStatus.remoteHostId ?? undefined,
       )) {
+        releaseFastSuppression({
+          agentDeviceId: runtimeStatus.agentDeviceId,
+          agentKind: runtimeStatus.agentKind,
+          providerId: runtimeStatus.providerId ?? getSessionProvider(sessionId),
+        }, enabled);
         if (remoteResponse) markRemoteSettingPersistedInsideHandler(remoteResponse);
         return remoteResponse;
       }
       const fastProfile = (await readSessionRuntimeProfiles(sessionId))?.effective;
       assertOwnerCurrent();
-      if (!isFastAllowed({ agentDeviceId: fastProfile?.agentDeviceId,
-        providerId: fastProfile?.providerId ?? getSessionProvider(sessionId) })) enabled = false;
+      if (!isFastAllowed({
+        agentDeviceId: fastProfile?.agentDeviceId,
+        agentKind: fastProfile?.agentKind ?? runtimeStatus.agentKind,
+        providerId: fastProfile?.providerId ?? getSessionProvider(sessionId),
+      })) enabled = false;
       const pendingSelection = isUserPendingAgentSwitchIntent(userIntent) ? userIntent : null;
       const targetAgentKind = pendingSelection?.targetAgentKind;
       const targetsPluginEngine = (targetAgentKind ?? parseScheduledModelBaseline(runtimeStatus.baseline)?.agentKind
@@ -617,6 +641,11 @@ export function createSetSessionFastMode(ports: {
         assertOwnerCurrent();
         assertSharedTaskCurrent.admit();
         const result = await stagePendingUserRuntimeAxis(sessionId, userIntent, { fastMode: enabled }, assertOwnerCurrent);
+        releaseFastSuppression({
+          agentDeviceId: userIntent.targetAgentDeviceId === undefined ? fastProfile?.agentDeviceId : userIntent.targetAgentDeviceId,
+          agentKind: userIntent.targetAgentKind,
+          providerId: userIntent.providerId ?? fastProfile?.providerId ?? getSessionProvider(sessionId),
+        }, enabled);
         if (remoteResponse) markRemoteSettingPersistedInsideHandler(remoteResponse);
         return remoteResponse ?? result;
       }
@@ -624,6 +653,11 @@ export function createSetSessionFastMode(ports: {
         assertOwnerCurrent();
         assertSharedTaskCurrent.admit();
       })) {
+        releaseFastSuppression({
+          agentDeviceId: fastProfile?.agentDeviceId,
+          agentKind: fastProfile?.agentKind ?? runtimeStatus.agentKind,
+          providerId: fastProfile?.providerId ?? getSessionProvider(sessionId),
+        }, enabled);
         if (remoteResponse) markRemoteSettingPersistedInsideHandler(remoteResponse);
         return remoteResponse;
       }
@@ -639,6 +673,11 @@ export function createSetSessionFastMode(ports: {
       }
       if (runtimeStatus.status === 'archived') {
         await persistFastMode();
+        releaseFastSuppression({
+          agentDeviceId: fastProfile?.agentDeviceId,
+          agentKind: fastProfile?.agentKind ?? runtimeStatus.agentKind,
+          providerId: fastProfile?.providerId ?? getSessionProvider(sessionId),
+        }, enabled);
         return remoteResponse;
       }
       const livePatch: SessionRuntimeAxisPatch = { fastMode: enabled };
@@ -651,7 +690,14 @@ export function createSetSessionFastMode(ports: {
       if (!sess) {
         await commitRuntimeAxisAfterPersistence({
           persist: persistFastMode,
-          commit: commitFastMode,
+          commit: () => {
+            commitFastMode();
+            releaseFastSuppression({
+              agentDeviceId: fastProfile?.agentDeviceId,
+              agentKind: fastProfile?.agentKind ?? runtimeStatus.agentKind,
+              providerId: fastProfile?.providerId ?? getSessionProvider(sessionId),
+            }, enabled);
+          },
           assertCanCommit: assertOwnerCurrent,
         });
         log.debug('set-fast-mode: session not found, no-op', { sessionId });
@@ -676,7 +722,14 @@ export function createSetSessionFastMode(ports: {
       if (getPendingCredentialSwitchHolder()?.has(sessionId)) {
         await commitRuntimeAxisAfterPersistence({
           persist: persistFastMode,
-          commit: commitFastMode,
+          commit: () => {
+            commitFastMode();
+            releaseFastSuppression({
+              agentDeviceId: fastProfile?.agentDeviceId,
+              agentKind: fastProfile?.agentKind ?? runtimeStatus.agentKind,
+              providerId: fastProfile?.providerId ?? getSessionProvider(sessionId),
+            }, enabled);
+          },
           assertCanCommit: assertOwnerCurrent,
         });
         log.debug('set-fast-mode: skipped live push (pending credential switch)', { sessionId });

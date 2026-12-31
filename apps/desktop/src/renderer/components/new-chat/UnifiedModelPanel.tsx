@@ -700,14 +700,38 @@ function UnifiedModelPanelContent({
   const keepModelKey = keepModel
     ? `${keepModel.providerId ?? ''}::${keepModel.modelId}::${keepModel.agent}`
     : '';
+  const readModelEffort = useCallback(
+    (agent: AgentKind, providerId: string, modelId: string): Effort | undefined => {
+      const stored = resolveStoredIdentity?.(providerId, modelId);
+      return (stored ? modelMemory?.getEffort(agent, stored.providerId, stored.modelId) : undefined)
+        ?? modelMemory?.getEffort(agent, providerId, modelId);
+    },
+    [modelMemory, resolveStoredIdentity],
+  );
+  const readModelFast = useCallback(
+    (agent: AgentKind, providerId: string, modelId: string): boolean | 'ultrafast' | undefined => {
+      const stored = resolveStoredIdentity?.(providerId, modelId);
+      return (stored ? modelMemory?.getFast(agent, stored.providerId, stored.modelId) : undefined)
+        ?? modelMemory?.getFast(agent, providerId, modelId);
+    },
+    [modelMemory, resolveStoredIdentity],
+  );
+  const readModelThinking = useCallback(
+    (agent: AgentKind, providerId: string, modelId: string): boolean | undefined => {
+      const stored = resolveStoredIdentity?.(providerId, modelId);
+      return (stored ? modelMemory?.getThinking?.(agent, stored.providerId, stored.modelId) : undefined)
+        ?? modelMemory?.getThinking?.(agent, providerId, modelId);
+    },
+    [modelMemory, resolveStoredIdentity],
+  );
   const entryOptions = (): Parameters<typeof unifiedModelEntries>[0] => ({
         providers,
         ...(!preferenceStore && (modelMemory?.editMany || configurationEnabled === false) ? { aliasPreferences: (providerId: string, agent: AgentKind, modelId: string) => ({
           engine: selectionPolicy === 'personalized' ? getEngineOverride(providerId, modelId) : undefined,
-          customThinking: modelMemory?.getThinking?.(agent, providerId, modelId) !== undefined,
+          customThinking: readModelThinking(agent, providerId, modelId) !== undefined,
           customPrice: (() => { const p = priceOf(providerId, modelId, agent); return p?.kind === 'priced' && p.current.source === 'user-override'; })(),
-          effort: modelMemory?.getEffort(agent, providerId, modelId),
-          fast: modelMemory?.getFast(agent, providerId, modelId),
+          effort: readModelEffort(agent, providerId, modelId),
+          fast: readModelFast(agent, providerId, modelId),
           visible: predicatesRef.current.isVisible(providerId, providers.find((p) => p.id === providerId)!.models[agent]!.find((m) => m.id === modelId)!, agent),
         }) } : {}),
         ...(agents ? { agents } : {}),
@@ -724,7 +748,7 @@ function UnifiedModelPanelContent({
   });
   const entries = useMemo(
     () => (deferCatalog ? [] : unifiedModelEntries(entryOptions())),
-    [deferCatalog, providers, agentsKey, scope, sourceVersion, keepModelKey, includePaymentRequired, enginePrefsVersion, memoryVersion, modelMemory, selectionPolicy, configurationEnabled, priceOf, preferenceStore, getEngineOverride],
+    [deferCatalog, providers, agentsKey, scope, sourceVersion, keepModelKey, includePaymentRequired, enginePrefsVersion, memoryVersion, modelMemory, readModelEffort, readModelFast, readModelThinking, selectionPolicy, configurationEnabled, priceOf, preferenceStore, getEngineOverride],
   );
 
   const userHiddenProviderIds = useMemo(
@@ -968,9 +992,9 @@ function UnifiedModelPanelContent({
         ...(personalized
           ? {
               memoryEffort: (agent: AgentKind) =>
-                readEntryPreference(entry, entryWireIds(entry, agent), (pid, id) => modelMemory?.getEffort(agent, pid, id)),
+                readEntryPreference(entry, entryWireIds(entry, agent), (pid, id) => readModelEffort(agent, pid, id)),
               memoryFast: (agent: AgentKind) =>
-                readEntryPreference(entry, entryWireIds(entry, agent), (pid, id) => modelMemory?.getFast(agent, pid, id)),
+                readEntryPreference(entry, entryWireIds(entry, agent), (pid, id) => readModelFast(agent, pid, id)),
             }
           : {}),
         agentFastModeCapable,
@@ -987,7 +1011,7 @@ function UnifiedModelPanelContent({
       });
       const live = isLiveRow(entry, resolved);
       const thinkingCustomized = resolved.agent === 'pi' && resolved.capability?.thinkingToggle === true &&
-        (live ? !thinkingEnabled : modelMemory?.getThinking?.(
+        (live ? !thinkingEnabled : readModelThinking(
           resolved.agent, entry.providerId, resolved.wireModelId ?? entry.modelId,
         ) === false);
       const base = thinkingCustomized ? { ...resolved, customized: true } : resolved;
@@ -1021,6 +1045,9 @@ function UnifiedModelPanelContent({
       thinkingMemoryVersion,
       thinkingEnabled,
       modelMemory,
+      readModelEffort,
+      readModelFast,
+      readModelThinking,
       selected.modelId,
       selected.providerId,
       selectedEffort,
@@ -1412,9 +1439,9 @@ function UnifiedModelPanelContent({
         entry,
         engineOverride: engine,
         memoryEffort: (agent) =>
-          readEntryPreference(entry, entryWireIds(entry, agent), (pid, id) => modelMemory?.getEffort(agent, pid, id)),
+          readEntryPreference(entry, entryWireIds(entry, agent), (pid, id) => readModelEffort(agent, pid, id)),
         memoryFast: (agent) =>
-          readEntryPreference(entry, entryWireIds(entry, agent), (pid, id) => modelMemory?.getFast(agent, pid, id)),
+          readEntryPreference(entry, entryWireIds(entry, agent), (pid, id) => readModelFast(agent, pid, id)),
         agentFastModeCapable,
       }),
     resolveFavoriteConfig: (entry, favorite) =>

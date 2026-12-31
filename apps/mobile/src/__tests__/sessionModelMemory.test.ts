@@ -270,3 +270,93 @@ describe('the effort and speed control beside the input box', () => {
     expect(send).not.toHaveBeenCalled();
   });
 });
+
+describe('the effort and speed toggles inside the session model sheet', () => {
+  const sheetToggleSource = ts.transpileModule(
+    `return {
+      changeComposerSelectedEffort: ${pageCallbacks.get('changeComposerSelectedEffort')},
+      changeComposerSelectedFastMode: ${pageCallbacks.get('changeComposerSelectedFastMode')},
+    };`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+
+  function sheetControls(overrides: Record<string, unknown> = {}) {
+    const send = vi.fn();
+    const maker = {
+      setEffort: vi.fn(async () => undefined),
+      setFastMode: vi.fn(async () => undefined),
+      setModel: vi.fn(async () => ({ deferred: false })),
+    };
+    const env = {
+      canConfigureSessionModel: true,
+      pluginEngineTask: false,
+      modelSelectionUsesWindowIntent: false,
+      orcaModelSelectionUsesIntent: false,
+      modelSheetAgentKind: 'codex',
+      sessionAgentKind: 'codex',
+      intentChangesAgentLocation: () => false,
+      agentSwitchIntent: null,
+      composerDeviceProviders: {
+        providers: [{ id: 'openai', models: { codex: [{ id: 'gpt-6.3-astra' }] } }],
+      },
+      writeSessionAgentSwitchIntent: vi.fn(async () => true),
+      currentSession: { model: 'gpt-6.3-astra', providerId: 'openai', agentDeviceId: null },
+      currentPluginEngine: null,
+      PLUGIN_ENGINE_DEFAULT_MODEL: 'default',
+      resolvePluginEngineEffort: () => null,
+      isModelSetSuperseded,
+      showTransientNotice: vi.fn(),
+      t: (key: string) => key,
+      modelSheetSelection: { model: 'gpt-6.3-astra', providerId: 'openai' },
+      runControlAction: vi.fn(async (action: () => Promise<unknown>) => {
+        const res = await action();
+        return res !== false;
+      }),
+      maker,
+      sessionId: 's-fast',
+      sessionModelMemory: makeSessionModelMemory('mac', send),
+      ...overrides,
+    };
+    return {
+      send,
+      maker,
+      env,
+      controls: new Function(...Object.keys(env), sheetToggleSource)(...Object.values(env)),
+    };
+  }
+
+  it('persists active session model sheet effort and Fast toggles to sessionModelMemory', async () => {
+    const { controls, send, maker } = sheetControls();
+    controls.changeComposerSelectedEffort('max');
+    controls.changeComposerSelectedFastMode(true);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    expect(maker.setEffort).toHaveBeenCalledWith('s-fast', 'max', { taskChoice: true });
+    expect(maker.setFastMode).toHaveBeenCalledWith('s-fast', true);
+    expect(onMac().getEffort('codex', 'openai', 'gpt-6.3-astra')).toBe('max');
+    expect(onMac().getFast('codex', 'openai', 'gpt-6.3-astra')).toBe(true);
+    expect(send.mock.calls).toEqual([
+      ['codex', 'openai', 'gpt-6.3-astra', { effort: 'max' }],
+      ['codex', 'openai', 'gpt-6.3-astra', { fast: true }],
+    ]);
+  });
+
+  it('persists pending cross-engine switch intent effort and Fast toggles to sessionModelMemory', async () => {
+    const { controls, send } = sheetControls({
+      pluginEngineTask: true,
+      sessionAgentKind: 'claude-code',
+      modelSheetAgentKind: 'codex',
+      agentSwitchIntent: {
+        targetAgentKind: 'codex',
+        model: 'gpt-6.3-astra',
+        providerId: null,
+        effort: 'xhigh',
+        fastMode: false,
+      },
+    });
+    controls.changeComposerSelectedEffort('max');
+    controls.changeComposerSelectedFastMode(true);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    expect(onMac().getEffort('codex', 'openai', 'gpt-6.3-astra')).toBe('max');
+    expect(onMac().getFast('codex', 'openai', 'gpt-6.3-astra')).toBe(true);
+  });
+});

@@ -1637,6 +1637,68 @@ it('keeps a fast mode reply from another account out of the current browser pref
   }
 });
 
+it('preserves remembered OpenAI Fast mode across an API-key provider switch and restores it on null-provider cross-engine switch', async () => {
+  vi.stubGlobal('__CINDY_HOST_WEB__', true);
+  const model = 'gpt-6.3-astra';
+  const fastCapableOpenAi = sshNativeCodexProvider([{ ...sshModel(model), supportsFastMode: true, efforts: ['xhigh', 'max'], defaultEffort: 'xhigh' }]);
+  const nonFastApiProvider: ProviderView = {
+    ...sshProvider('openai-api', [{ ...sshModel(model), supportsFastMode: false, efforts: ['xhigh', 'max'], defaultEffort: 'xhigh' }]),
+    connected: true,
+  };
+  h.localProviders = [fastCapableOpenAi, nonFastApiProvider];
+  h.deviceCapabilities = { hasFastMode: true, availableModels: [], effortLevels: [], permissionModes: [] };
+  h.switchSessionAgent.mockResolvedValue({ switched: true, deferred: false, engineReady: true });
+  const pickRef = { current: null as null | ((selection: { agent: 'claude-code' | 'codex' | 'pi'; providerId: string | null; modelId: string; effort?: string; fastMode?: boolean | 'ultrafast' }) => Promise<boolean>) };
+  providerMemory.setProviderModelChoice('codex', 'openai', model, 'max');
+  providerMemory.setProviderModelFast('codex', 'openai', model, true);
+  try {
+    const view = render(<ChatInput {...props} sessionId="s-preserve-fast" deviceLinkDeviceId={null}
+      runtimeAgentKind="codex" vendorKey="codex" sessionOrcaRole={null} sessionModelPickRef={pickRef}
+      hideRuntimeControls={false} initialModel={model} initialProviderId="openai" initialEffort="max" fastMode
+      onFastModeChange={vi.fn()} onSend={vi.fn()} />);
+    await waitFor(() => expect(h.selectProvider).toBeTypeOf('function'));
+    await act(async () => {
+      await h.selectProvider!('openai-api', model, 'max', false);
+    });
+    expect(h.switchSessionAgent).toHaveBeenCalledWith(
+      's-preserve-fast',
+      'codex',
+      model,
+      'openai-api',
+      'max',
+      false,
+      undefined,
+      expect.anything(),
+    );
+    expect(providerMemory.getProviderModelFast('codex', 'openai', model)).toBe(true);
+
+    h.switchSessionAgent.mockClear();
+    view.rerender(<ChatInput {...props} sessionId="s-preserve-fast" deviceLinkDeviceId={null}
+      runtimeAgentKind="claude-code" vendorKey="cc" sessionOrcaRole={null} sessionModelPickRef={pickRef}
+      hideRuntimeControls={false} initialModel="claude-opus-4-6" initialProviderId="anthropic" initialEffort="high" fastMode={false}
+      onFastModeChange={vi.fn()} onSend={vi.fn()} />);
+    await waitFor(() => expect(pickRef.current).toBeTypeOf('function'));
+    await act(async () => {
+      expect(await pickRef.current!({ agent: 'codex', providerId: null, modelId: model })).toBe(true);
+    });
+    expect(h.switchSessionAgent).toHaveBeenCalledWith(
+      's-preserve-fast',
+      'codex',
+      model,
+      null,
+      'max',
+      true,
+      undefined,
+      undefined,
+    );
+  } finally {
+    h.deviceCapabilities = null;
+    providerMemory.clearProviderModelFast('codex', 'openai', model);
+    providerMemory.clearProviderModelEffort('codex', 'openai', model);
+    providerMemory.clearProviderModelEffort('codex', 'openai-api', model);
+  }
+});
+
 it('shows the chosen host model while an existing task is waiting to switch to a plugin engine', async () => {
   const sessionId = 'pending-host-model';
   const key = 'grok-plugin:grok';

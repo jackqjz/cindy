@@ -7213,9 +7213,17 @@ export function ChatInput({
           providerId,
           targetAgentKind,
         );
+        const memoryProviderId =
+          providerId ?? effectiveSourceIdForModel(providers, null, newModelId, targetAgentKind);
+        if (overrides?.fastMode === undefined && !providerId && memoryProviderId && modelMemory) {
+          const rememberedFast = modelMemory.getFast(targetAgentKind, memoryProviderId, newModelId);
+          if (rememberedFast !== undefined) {
+            overrides = { ...overrides, fastMode: rememberedFast };
+          }
+        }
         const providerEffort =
-          modelMemory && providerId
-            ? modelMemory.getEffort(targetAgentKind, providerId, newModelId)
+          modelMemory && memoryProviderId
+            ? modelMemory.getEffort(targetAgentKind, memoryProviderId, newModelId)
             : undefined;
         const newEffort =
           fromOtherCatalog && overrides?.effort
@@ -7229,8 +7237,8 @@ export function ChatInput({
                 rememberedEffort: getRememberedEffort(newModelId),
               });
         const wantsFastMode = overrides?.fastMode ?? (
-          providerId && modelMemory
-            ? modelMemory.getFast(targetAgentKind, providerId, newModelId) ?? false
+          memoryProviderId && modelMemory
+            ? modelMemory.getFast(targetAgentKind, memoryProviderId, newModelId) ?? false
             : false
         );
         const existingTargetCaps =
@@ -7354,7 +7362,7 @@ export function ChatInput({
           const syncedProviderId = authoritative ? authoritative.providerId : providerId;
           const syncedPatch = {
             ...(syncedEffort ? { effort: syncedEffort } : {}),
-            ...(syncedFast !== undefined ? { fast: syncedFast } : {}),
+            ...(syncedFast !== undefined && (fastCapable || Boolean(syncedFast)) ? { fast: syncedFast } : {}),
           };
           if (relocateTo !== undefined) {
             rememberCatalogModelPrefs(
@@ -7369,7 +7377,7 @@ export function ChatInput({
           } else {
             syncSessionDraftModelPrefs(newModelId, syncedPatch, {
               activeProviderId: syncedProviderId,
-              memoryProviderId: syncedProviderId,
+              memoryProviderId: syncedProviderId ?? memoryProviderId,
               remoteDeviceId: deviceLinkDeviceId ?? undefined,
               agentKind: targetAgentKind,
               markModelChoice: true,
@@ -7413,19 +7421,19 @@ export function ChatInput({
         if (relocateTo !== undefined) {
           rememberCatalogModelPrefs(relocateTo, targetAgentKind, providerId, newModelId, {
             effort: newEffort,
-            fast: targetFast,
+            ...(fastCapable ? { fast: targetFast } : {}),
           }, taskComputerModelMemory);
           syncRelocatedModelPrefs(relocateTo, targetAgentKind, providerId, newModelId, {
             effort: newEffort,
-            fast: targetFast,
+            ...(fastCapable ? { fast: targetFast } : {}),
           });
         } else {
           syncSessionDraftModelPrefs(
             newModelId,
-            { effort: newEffort, fast: targetFast },
+            { effort: newEffort, ...(fastCapable ? { fast: targetFast } : {}) },
             {
               activeProviderId: providerId,
-              memoryProviderId: providerId,
+              memoryProviderId: memoryProviderId,
               remoteDeviceId: deviceLinkDeviceId ?? undefined,
               agentKind: targetAgentKind,
               markModelChoice: true,
@@ -7774,10 +7782,11 @@ export function ChatInput({
         rememberedEffort: getRememberedEffort(newModelId),
       });
       const restoredFast = resolveFast(newModelId, effectiveSourceId);
+      const fastSupported = modelFastSupported(newModelId, effectiveSourceId);
       const { effort: atomicEffort, fastMode: atomicFast } = composeAtomicModelSelection({
         efforts,
         effort: newEffort,
-        fastSupported: modelFastSupported(newModelId, effectiveSourceId),
+        fastSupported,
         requestedFast: restoredFast,
       });
       const nextThinking = resolveModelThinkingIntent({
@@ -7847,7 +7856,7 @@ export function ChatInput({
             }
             syncSessionDraftModelPrefs(
               newModelId,
-              { effort: remoteSwitchEffort, fast: fastPersisted ? restoredFast : fastMode },
+              { effort: remoteSwitchEffort, ...(fastSupported ? { fast: fastPersisted ? restoredFast : fastMode } : {}) },
               { remoteDeviceId: sourceRemoteDeviceId, markModelChoice: true },
             );
             if (remoteDeferred && isSourceSessionCurrent()) {
@@ -7902,12 +7911,12 @@ export function ChatInput({
             }
             syncSessionDraftModelPrefs(
               newModelId,
-              { effort: newEffort, fast: restoredFast },
+              { effort: newEffort, ...(fastSupported ? { fast: restoredFast } : {}) },
               {
                 markModelChoice: true,
               },
             );
-            if (currentModelAgentKind && effectiveSourceId) {
+            if (fastSupported && currentModelAgentKind && effectiveSourceId) {
               modelMemory?.setFast(
                 currentModelAgentKind,
                 effectiveSourceId,
@@ -7915,7 +7924,7 @@ export function ChatInput({
                 restoredFast,
               );
             }
-            if (!deferredUntilTurnEnd && modelFastSupported(newModelId, effectiveSourceId)) {
+            if (!deferredUntilTurnEnd && fastSupported) {
               makerChatStore.mirrorSessionFields(sessionId, { fastMode: restoredFast });
             }
           }
@@ -8397,9 +8406,10 @@ export function ChatInput({
         } finally {
           if (isSourceSessionCurrent()) setRemoteSwitchInFlight(false);
         }
+        const targetFastSupported = modelFastSupported(targetModel, newProviderId);
         syncSessionDraftModelPrefs(
           targetModel,
-          { effort: targetEffort, fast: fastPersisted ? restoredFast : fastMode },
+          { effort: targetEffort, ...(targetFastSupported ? { fast: fastPersisted ? restoredFast : fastMode } : {}) },
           {
             activeProviderId: newProviderId,
             memoryProviderId: newProviderId,
@@ -8426,10 +8436,11 @@ export function ChatInput({
             reconciledFast !== undefined
               ? reconciledFast
               : resolveFast(modelId, newProviderId);
+          const fastSupported = modelFastSupported(modelId, newProviderId);
           const { effort: atomicEffort, fastMode: restoredFast } = composeAtomicModelSelection({
             efforts: resolveModelEfforts(modelId, newProviderId).efforts,
             effort: eff,
-            fastSupported: modelFastSupported(modelId, newProviderId),
+            fastSupported,
             requestedFast,
           });
           const targetThinking = resolveModelThinkingIntent({
@@ -8494,17 +8505,17 @@ export function ChatInput({
           applyProviderSelection();
           syncSessionDraftModelPrefs(
             modelId,
-            { effort: eff, fast: restoredFast },
+            { effort: eff, ...(fastSupported ? { fast: restoredFast } : {}) },
             {
               activeProviderId: newProviderId,
               memoryProviderId: newProviderId,
               markModelChoice: true,
             },
           );
-          if (currentModelAgentKind && newProviderId) {
+          if (fastSupported && currentModelAgentKind && newProviderId) {
             modelMemory?.setFast(currentModelAgentKind, newProviderId, modelId, restoredFast);
           }
-          if (!deferredUntilTurnEnd && modelFastSupported(modelId, newProviderId)) {
+          if (!deferredUntilTurnEnd && fastSupported) {
             makerChatStore.mirrorSessionFields(sessionId, { fastMode: restoredFast });
           }
         }

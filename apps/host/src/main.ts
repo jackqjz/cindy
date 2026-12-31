@@ -2523,7 +2523,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       activeCodexBinaryPath = codexBinary;
       codexRuntime = createHostCodexRuntime({ profileDir: dataDir, binaryPath: codexBinary,
       sshCodex: hostSsh.codex,
-      config: providerConfig, modelAccess: modelAccess!, groupStorage: { groups: hostProviderGroups, bindings: hostProviderBindings }, mcp: mcpRuntime,
+      config: providerConfig, modelAccess: modelAccess!, groupStorage: { groups: hostProviderGroups, bindings: hostProviderBindings }, fastPolicies: hostSubscriptionFastPolicies, mcp: mcpRuntime,
       publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
       isProfileHeld: () => inputQueue.isHeldForDesktop(),
       runtimeModelRequestPolicy: hostModelRequestPolicy,
@@ -2532,7 +2532,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     if (claudeBinary || piBinary) {
       claudeProxy = createHostClaudeProxyRuntime({ profileDir: dataDir,
         gateway: () => modelAccess?.gateway ?? null,
-        fastRequestPolicy: codexRuntime?.fastRequestPolicy ?? createHostSubscriptionFastPolicies({ groups: hostProviderGroups, bindings: hostProviderBindings }).requestPolicy,
+        fastRequestPolicy: codexRuntime?.fastRequestPolicy ?? hostSubscriptionFastPolicies.requestPolicy,
         runtimeModelRequestPolicy: hostModelRequestPolicy,
         isOpenAiSubscriptionProviderId: id => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
         subscriptions: codexRuntime?.subscriptions ?? null,
@@ -3147,6 +3147,10 @@ setSessionOpeningModelAdmission(async body => {
     agentKind: execution.agentKind === 'claude-code' ? 'cc' : execution.agentKind };
 });
 const { groups: hostProviderGroups, bindings: hostProviderBindings } = createHostGroupStorage(() => null);
+const hostSubscriptionFastPolicies = createHostSubscriptionFastPolicies({
+  groups: hostProviderGroups,
+  bindings: hostProviderBindings,
+});
 const assertProviderExecutionSupported = createHostProviderExecutionCheck({ hostProviderBindings, hostProviderGroups });
 const isProviderGroupTask = createProviderGroupTaskCheck({ hostProviderBindings, hostProviderGroups });
 const readSessionForRun = createHostSessionReader(botId => companionAssembly?.runtime()?.canRun(botId) === true,
@@ -3879,6 +3883,7 @@ const runtimeSelection = createHostRuntimeSelection({
   inputQueue: inputQueue as unknown as Parameters<typeof createHostRuntimeSelection>[0]['inputQueue'],
   readProviderGroupBinding: sessionId => hostProviderBindings.readProviderGroupBinding(sessionId),
   readProviderGroup: providerId => hostProviderGroups.readProviderGroup(providerId),
+  createSubscriptionFastPolicy: (...args) => hostSubscriptionFastPolicies.policies.createSubscriptionFastPolicy(...args),
   modelGroups: hostModelGroups,
   log: createLogger('runtime-selection'),
 });

@@ -21,7 +21,7 @@ import { eq } from 'drizzle-orm';
 import { buildDeferredRuntimeSelectionProfile, shouldSkipColdPiWindowRehydration, planUserRuntimeModelSwitch } from '../../shared/runtimeModelSwitchGate.js';
 import { modelSwitchPreservesContextWindow } from '../../shared/modelSwitchAssessment.js';
 import { getDbClient, getCurrentDbClientSnapshot } from '../localDb/client/current.js';
-import { findCatalogModel, effectiveSourceIdForModel, uniqueRenamedSessionModelId, actualSourceIdForModel, isLocalOnlyProviderForAgent } from '@cindy/model-providers';
+import { findCatalogModel, effectiveSourceIdForModel, uniqueRenamedSessionModelId, actualSourceIdForModel, isLocalOnlyProviderForAgent, NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS } from '@cindy/model-providers';
 import { parseOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import { isSupportedRuntimeEffort, resolveRetainedRuntimeEffort, applyRuntimeSelectionAxesWithRecovery } from './runtimeSelectionAxes.js';
 import { lookupVerifiedContextWindow, hasModelWindowContextToProtect } from './contextOverflowRollover.js';
@@ -181,6 +181,7 @@ export interface SessionRuntimeSelectionPorts {
   listSshCodexProviders: typeof import('../maker-host/index.js').listSshCodexProviders;
   getCodexProxyAuthInjectionState: typeof import('../maker-host/codex-proxy-host.desktop.js').getCodexProxyAuthInjectionState;
   recordSessionContextSnapshot: typeof import('../sessionSpendBroadcaster.js').recordSessionContextSnapshot;
+  createSubscriptionFastPolicy: typeof import('../maker-host/subscription-fast-policy.js').createSubscriptionFastPolicy;
 }
 
 export interface AgentDeviceRuntimeSelectionInput {
@@ -259,7 +260,26 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       listSshCodexProviders,
       getCodexProxyAuthInjectionState,
       recordSessionContextSnapshot,
+      createSubscriptionFastPolicy,
     } = bindPorts();
+    const releaseFastSuppression = (
+      targetSessionId: string,
+      targetProviderId: string | null | undefined,
+      targetAgentKind: string | null | undefined,
+      targetDeviceId: string | null | undefined,
+      nextSpeed: boolean | 'ultrafast' | undefined,
+    ) => {
+      if (!nextSpeed || targetDeviceId || typeof createSubscriptionFastPolicy !== 'function') return;
+      const resolvedProviderId = targetProviderId ?? (
+        targetAgentKind === 'codex'
+          ? NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS.codex
+          : targetAgentKind === 'claude-code' || targetAgentKind === 'cc'
+            ? NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS.claude
+            : null
+      );
+      const policy = createSubscriptionFastPolicy(targetSessionId, () => resolvedProviderId);
+      if (policy.isAllowed()) policy.onFastModeChanged?.(nextSpeed);
+    };
     const admission = internalOptions.switchOfferAdmission;
     const assertDelivery = admission?.assertDeliveryCurrent ?? admission?.assertCurrent;
     const broadcastSessionRuntimeProjection = admission?.publishProjection ?? publishProjection;
@@ -950,6 +970,13 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         await agentSwitchPending.set(sessionId, intent, {
           beforeMutation: internalOptions.beforeMutation, assertSelectionCurrent: assertRuntimeOwnerCurrent,
         });
+        releaseFastSuppression(
+          sessionId,
+          intent.providerId ?? getSessionProvider(sessionId),
+          intent.targetAgentKind,
+          currentAgentDeviceId,
+          intent.fastMode,
+        );
         agentSwitchDeps.onPendingSwitchChanged?.(sessionId, projectPendingAgentSwitchIntent(intent));
         wakeSessionInputAfterCredentialSwitch(sessionId);
         const response = { deferred: true, superseded: false, pendingUntilSend: true };
@@ -2132,8 +2159,24 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
                 withRehydrateCloseSuppressed(sessionId, () => maker.closeSession(sessionId)),
               recoverLiveProfileAfterTerminationFailure: reconcileRetainedLiveProfile,
             });
+            if (!(routeExplicit || internalOptions.fastExplicit === true)) {
+              releaseFastSuppression(
+                sessionId,
+                targetRouteProviderId ?? currentProviderId ?? getSessionProvider(sessionId),
+                runtimeAgentKind,
+                runtimeStatus.agentDeviceId,
+                selectionToCommit.fastMode,
+              );
+            }
           } else {
             commitControlStores();
+            releaseFastSuppression(
+              sessionId,
+              targetRouteProviderId ?? currentProviderId ?? getSessionProvider(sessionId),
+              runtimeAgentKind,
+              runtimeStatus.agentDeviceId,
+              selectionToCommit.fastMode,
+            );
           }
         }
         if (result.status === 'deferred' && internalOptions.modelChoiceCommit) return response;

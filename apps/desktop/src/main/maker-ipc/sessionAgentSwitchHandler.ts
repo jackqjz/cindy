@@ -8,6 +8,7 @@ import type { AgentInputProjection } from '../../shared/agentInputQueue.js';
 import { CredentialModeSwitchBusyError } from '../maker-host/credentialSwitchError.js';
 import { PROVIDER_GROUP_SUPERSEDED_ERROR } from '../provider-group/failurePolicy.js';
 import { lookupContextCapability, type AgentKind, type ContextSessionType, type EngineKind } from '@cindy/maker-core';
+import { NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS } from '@cindy/model-providers';
 import {
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
   isSharedTaskPeer,
@@ -388,6 +389,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     admission?: AgentSwitchWriteAdmission,
   ): Promise<void>;
   setSessionProvider(sessionId: string, providerId: string | null): void;
+  createSubscriptionFastPolicy?: typeof import('../maker-host/subscription-fast-policy.js').createSubscriptionFastPolicy;
   supersedePendingCredentialSwitch?(sessionId: string): void;
   projectDeferredCredentialSwitchIntent?(sessionId: string): PublicAgentSwitchIntent | null;
   insertBoundaryMessage(sessionId: string, content: AgentSwitchBoundaryContent, publication?: {
@@ -1559,6 +1561,10 @@ export async function performSessionAgentSwitch(
       };
       rememberExplicitAgentSelection(deps.pendingSwitches, intent, targetAgentDeviceId);
       await deps.pendingSwitches.set(sessionId, intent, params);
+      if (intent.fastMode && !targetAgentDeviceId && deps.createSubscriptionFastPolicy) {
+        const policy = deps.createSubscriptionFastPolicy(sessionId, () => normalizedProviderId);
+        if (policy.isAllowed()) policy.onFastModeChanged?.(intent.fastMode);
+      }
       if (!params.configStaged && !params.providerGroupRelocation && !params.scheduledModelSwitch && !params.preserveModelGroupBinding) {
         unbindModelGroupSession(sessionId);
       }
@@ -1650,6 +1656,17 @@ export async function performSessionAgentSwitch(
     }
     rememberExplicitAgentSelection(deps.pendingSwitches, intent, targetAgentDeviceId);
     await deps.pendingSwitches.set(sessionId, intent, params);
+    if (intent.fastMode && !targetAgentDeviceId && deps.createSubscriptionFastPolicy) {
+      const policyProviderId = normalizedProviderId ?? (
+        targetAgentKind === 'codex'
+          ? NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS.codex
+          : targetAgentKind === 'claude-code'
+            ? NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS.claude
+            : null
+      );
+      const policy = deps.createSubscriptionFastPolicy(sessionId, () => policyProviderId);
+      if (policy.isAllowed()) policy.onFastModeChanged?.(intent.fastMode);
+    }
     if (!intent.rememberRemoteSelection && !intent.rememberLocalSelection && !params.configStaged && !params.providerGroupRelocation && !params.scheduledModelSwitch && !params.preserveModelGroupBinding) {
       unbindModelGroupSession(sessionId);
     }
@@ -2058,6 +2075,7 @@ export async function performSessionAgentSwitch(
     assertSwitchCurrent();
     params.onRelocationMutationStart?.();
     const rollbackAccount = await params.localSubscriptionAccount?.prepare?.();
+    let committedFastMode: boolean | 'ultrafast' | undefined;
     try {
       if (rollbackAccount) {
         throwIfAgentSwitchAborted(signal);
@@ -2087,6 +2105,7 @@ export async function performSessionAgentSwitch(
               ? { agentDeviceId: targetAgentDeviceId }
               : {}),
           };
+      committedFastMode = switchPatch.fastMode;
       if (parked && !relocatedNativeId) {
         const parkedTokens = parked.parkedContextTokens ?? 0;
         switchPatch.contextTokens = Number.isFinite(parkedTokens) && parkedTokens > 0 ? parkedTokens : 0;
@@ -2124,6 +2143,17 @@ export async function performSessionAgentSwitch(
       throw error;
     }
     assertSwitchCurrent();
+    if (committedFastMode && !targetAgentDeviceId && deps.createSubscriptionFastPolicy) {
+      const policyProviderId = normalizedProviderId ?? (
+        targetAgentKind === 'codex'
+          ? NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS.codex
+          : targetAgentKind === 'claude-code'
+            ? NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS.claude
+            : null
+      );
+      const policy = deps.createSubscriptionFastPolicy(sessionId, () => policyProviderId);
+      if (policy.isAllowed()) policy.onFastModeChanged?.(committedFastMode);
+    }
     if (clearPreviousOverride && deps.readOwnerGeneration?.() === ownerGeneration) clearPreviousOverride();
     if (params.supersedePendingSelection && deps.pendingSwitches) {
       if (deps.pendingSwitches.get(sessionId) === supersededSelection) {

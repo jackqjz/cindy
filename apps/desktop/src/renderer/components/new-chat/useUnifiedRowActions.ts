@@ -365,6 +365,8 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
     ? { engine: getModelEnginePrefsOwner(), memory: getProviderModelMemoryOwner() } : undefined;
   const aliasOwnerCurrent = () => aliasOwner !== undefined && aliasOwner.engine === getModelEnginePrefsOwner() &&
     aliasOwner.memory === getProviderModelMemoryOwner();
+  const memoryIdentity = (providerId: string, modelId: string) =>
+    options.resolveStoredIdentity?.(providerId, modelId) ?? { providerId, modelId };
   const runtimeAgent = sessionEngineFilter?.runtimeAgent;
   const pendingTarget = sessionEngineFilter?.pendingTarget;
   const pendingSwitch =
@@ -630,9 +632,12 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
     if (entry.aliasEntries && isLiveRow(entry, config) && onEffortChangeLive) {
       return runLive(() => onEffortChangeLive(effort)).then(async (applied) => {
         if (!applied || !aliasOwnerCurrent()) return false;
-        const saved = modelMemory?.editMany?.(entryWireIds(entry, config.agent).map((model) => ({
-          kind: 'set-effort' as const, agent: config.agent, providerId: anchor.providerId, model, effort,
-        }))) ?? false;
+        const saved = modelMemory?.editMany?.(entryWireIds(entry, config.agent).map((model) => {
+          const target = memoryIdentity(anchor.providerId, model);
+          return {
+            kind: 'set-effort' as const, agent: config.agent, providerId: target.providerId, model: target.modelId, effort,
+          };
+        })) ?? false;
         if (!saved) {
           if (liveEffort) await runLive(() => onEffortChangeLive(liveEffort));
           return false;
@@ -655,13 +660,17 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
     if ((!modelMemory || modelMemory.supportsAgent?.(config.agent) === false) && onConfigure) {
       return selectRow(anchor, { ...config, effort }, undefined, undefined, 'effort');
     }
-    if (entry.aliasEntries) return modelMemory?.editMany?.(entryWireIds(entry, config.agent).map((model) => ({
-      kind: 'set-effort' as const, agent: config.agent, providerId: anchor.providerId, model, effort,
-    }))) ?? false;
+    if (entry.aliasEntries) return modelMemory?.editMany?.(entryWireIds(entry, config.agent).map((model) => {
+      const target = memoryIdentity(anchor.providerId, model);
+      return {
+        kind: 'set-effort' as const, agent: config.agent, providerId: target.providerId, model: target.modelId, effort,
+      };
+    })) ?? false;
+    const effortTarget = memoryIdentity(anchor.providerId, config.wireModelId ?? anchor.modelId);
     modelMemory?.setEffort(
       config.agent,
-      anchor.providerId,
-      config.wireModelId ?? anchor.modelId,
+      effortTarget.providerId,
+      effortTarget.modelId,
       effort,
     );
   };
@@ -692,9 +701,12 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
     if (entry.aliasEntries && isLiveRow(entry, config) && onFastModeChangeLive) {
       return runLive(() => onFastModeChangeLive(enabled)).then(async (applied) => {
         if (!applied || !aliasOwnerCurrent()) return false;
-        const saved = modelMemory?.editMany?.(entryWireIds(entry, config.agent).map((model) => ({
-          kind: 'set-fast' as const, agent: config.agent, providerId: anchor.providerId, model, enabled,
-        }))) ?? false;
+        const saved = modelMemory?.editMany?.(entryWireIds(entry, config.agent).map((model) => {
+          const target = memoryIdentity(anchor.providerId, model);
+          return {
+            kind: 'set-fast' as const, agent: config.agent, providerId: target.providerId, model: target.modelId, enabled,
+          };
+        })) ?? false;
         if (!saved) {
           await runLive(() => onFastModeChangeLive(liveFast ?? false));
           return false;
@@ -717,13 +729,17 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
     if ((!modelMemory || modelMemory.supportsAgent?.(config.agent) === false) && onConfigure) {
       return selectRow(anchor, { ...config, fast: enabled }, undefined, undefined, 'fast');
     }
-    if (entry.aliasEntries) return modelMemory?.editMany?.(entryWireIds(entry, config.agent).map((model) => ({
-      kind: 'set-fast' as const, agent: config.agent, providerId: anchor.providerId, model, enabled,
-    }))) ?? false;
+    if (entry.aliasEntries) return modelMemory?.editMany?.(entryWireIds(entry, config.agent).map((model) => {
+      const target = memoryIdentity(anchor.providerId, model);
+      return {
+        kind: 'set-fast' as const, agent: config.agent, providerId: target.providerId, model: target.modelId, enabled,
+      };
+    })) ?? false;
+    const fastTarget = memoryIdentity(anchor.providerId, config.wireModelId ?? anchor.modelId);
     modelMemory?.setFast(
       config.agent,
-      anchor.providerId,
-      config.wireModelId ?? anchor.modelId,
+      fastTarget.providerId,
+      fastTarget.modelId,
       enabled,
     );
   };
@@ -758,36 +774,48 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
     const resetStoredConfig = (): void => {
       if (entry.aliasEntries) {
         if (!aliasOwnerCurrent()) throw new Error('Alias preference owner changed');
-        const before = entryModelIds(entry).map((modelId) => ({ modelId, agent: getModelEngineOverride(anchor.providerId, modelId) }));
-        if (!editModelEngineOverrides(anchor.providerId, before.map(({ modelId }) => ({ modelId })))) throw new Error('Alias preference save failed');
-        const ok = modelMemory?.editMany?.(memorySlots.flatMap((slot) => [
-          { kind: 'clear-effort' as const, agent: slot.agent, providerId: anchor.providerId, model: slot.wireModelId },
-          { kind: 'clear-fast' as const, agent: slot.agent, providerId: anchor.providerId, model: slot.wireModelId },
-        ]));
+        const before = entryModelIds(entry).map((modelId) => {
+          const target = memoryIdentity(anchor.providerId, modelId);
+          return { providerId: target.providerId, modelId: target.modelId, agent: getModelEngineOverride(target.providerId, target.modelId) };
+        });
+        const engineProviderId = before[0]?.providerId ?? anchor.providerId;
+        if (!editModelEngineOverrides(engineProviderId, before.map(({ modelId }) => ({ modelId })))) throw new Error('Alias preference save failed');
+        const ok = modelMemory?.editMany?.(memorySlots.flatMap((slot) => {
+          const target = memoryIdentity(anchor.providerId, slot.wireModelId);
+          return [
+            { kind: 'clear-effort' as const, agent: slot.agent, providerId: target.providerId, model: target.modelId },
+            { kind: 'clear-fast' as const, agent: slot.agent, providerId: target.providerId, model: target.modelId },
+          ];
+        }));
         if (!ok) {
-          editModelEngineOverrides(anchor.providerId, before);
+          editModelEngineOverrides(engineProviderId, before.map(({ modelId, agent }) => ({ modelId, agent })));
           throw new Error('Alias preference reset failed');
         }
         return;
       }
-      for (const id of enginePreferenceModelIds(entry)) (options.engineStore?.clear ?? clearModelEngineOverride)(anchor.providerId, id);
+      for (const id of enginePreferenceModelIds(entry)) {
+        const target = memoryIdentity(anchor.providerId, id);
+        (options.engineStore?.clear ?? clearModelEngineOverride)(target.providerId, target.modelId);
+      }
       for (const slot of memorySlots) {
+        const target = memoryIdentity(anchor.providerId, slot.wireModelId);
         if (modelMemory?.clearEffort) {
-          modelMemory.clearEffort(slot.agent, anchor.providerId, slot.wireModelId);
+          modelMemory.clearEffort(slot.agent, target.providerId, target.modelId);
         } else if (slot.defaultEffort) {
           modelMemory?.setEffort(
             slot.agent,
-            anchor.providerId,
-            slot.wireModelId,
+            target.providerId,
+            target.modelId,
             slot.defaultEffort,
           );
         }
       }
       for (const slot of memorySlots) {
+        const target = memoryIdentity(anchor.providerId, slot.wireModelId);
         if (modelMemory?.clearFast) {
-          modelMemory.clearFast(slot.agent, anchor.providerId, slot.wireModelId);
+          modelMemory.clearFast(slot.agent, target.providerId, target.modelId);
         } else {
-          modelMemory?.setFast(slot.agent, anchor.providerId, slot.wireModelId, false);
+          modelMemory?.setFast(slot.agent, target.providerId, target.modelId, false);
         }
       }
     };
@@ -853,8 +881,9 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
       for (const agent of new Set([config.agent, entry.recommended])) {
         if (entry.capabilities[agent]?.thinkingToggle !== true) continue;
         for (const model of entryWireIds(entry, agent)) {
-          if (modelMemory?.clearThinking) modelMemory.clearThinking(agent, anchor.providerId, model);
-          else modelMemory?.setThinking?.(agent, anchor.providerId, model, true);
+          const target = memoryIdentity(anchor.providerId, model);
+          if (modelMemory?.clearThinking) modelMemory.clearThinking(agent, target.providerId, target.modelId);
+          else modelMemory?.setThinking?.(agent, target.providerId, target.modelId, true);
         }
       }
     }

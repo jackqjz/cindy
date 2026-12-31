@@ -12642,52 +12642,91 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       (pluginEngineTask || modelSelectionUsesWindowIntent || orcaModelSelectionUsesIntent || modelSheetAgentKind !== sessionAgentKind || intentChangesAgentLocation(agentSwitchIntent))
       && agentSwitchIntent?.targetAgentKind === modelSheetAgentKind
     ) {
-      void writeSessionAgentSwitchIntent({ ...agentSwitchIntent, effort });
+      const targetIntent = agentSwitchIntent;
+      const targetProviderId = targetIntent.providerId
+        ?? composerDeviceProviders.providers.find((provider) =>
+          (provider.models?.[targetIntent.targetAgentKind] ?? []).some((item) => item.id === targetIntent.model))?.id;
+      void writeSessionAgentSwitchIntent({ ...targetIntent, effort }).then((applied) => {
+        if (applied !== false && targetProviderId && !targetIntent.agentDeviceId && !currentSession?.agentDeviceId) {
+          sessionModelMemory?.setEffort?.(targetIntent.targetAgentKind, targetProviderId, targetIntent.model, effort);
+        }
+      });
       return;
     }
     if (pluginEngineTask) {
       if (!agentSwitchIntent && currentSession) {
         const model = currentSession.model || PLUGIN_ENGINE_DEFAULT_MODEL;
         if (!resolvePluginEngineEffort(currentPluginEngine, model, effort)) return;
+        const pluginProviderId = currentPluginEngine?.providerId ?? currentSession.providerId;
         void runControlAction(async () => {
           const result = await maker.setModel(sessionId, model, undefined, { effort, fastMode: false, taskChoice: true });
           if (isModelSetSuperseded(result)) {
             showTransientNotice(t('models.switchOutcome.previousSettingsRetained'));
             return false;
           }
-        }, { effort }, { recover: 'refetch', protectModelSelection: true });
+        }, { effort }, { recover: 'refetch', protectModelSelection: true }).then((applied) => {
+          if (applied !== false && pluginProviderId && !currentSession.agentDeviceId) {
+            sessionModelMemory?.setEffort?.('acp', pluginProviderId, model, effort);
+          }
+        });
       }
       return;
     }
     if (modelSheetAgentKind === sessionAgentKind) {
+      const activeModel = modelSheetSelection?.model || currentSession?.model;
+      const activeProviderId = modelSheetSelection?.providerId
+        ?? currentSession?.providerId
+        ?? composerDeviceProviders.providers.find((provider) =>
+          (provider.models?.[sessionAgentKind] ?? []).some((item) => item.id === activeModel))?.id;
       void runControlAction(
         () => maker.setEffort(sessionId, effort, { taskChoice: true }),
         { effort },
         { recover: 'refetch', protectModelSelection: true },
-      );
+      ).then((applied) => {
+        if (applied !== false && activeModel && activeProviderId && !currentSession?.agentDeviceId) {
+          sessionModelMemory?.setEffort?.(sessionAgentKind, activeProviderId, activeModel, effort);
+        }
+      });
     }
-  }, [agentSwitchIntent, canConfigureSessionModel, currentPluginEngine, currentSession, maker, modelSheetAgentKind,
-    modelSelectionUsesWindowIntent, orcaModelSelectionUsesIntent, pluginEngineTask, runControlAction, sessionAgentKind,
-    sessionId, writeSessionAgentSwitchIntent]);
+  }, [agentSwitchIntent, canConfigureSessionModel, composerDeviceProviders.providers, currentPluginEngine, currentSession, maker, modelSheetAgentKind,
+    modelSelectionUsesWindowIntent, modelSheetSelection?.model, modelSheetSelection?.providerId, orcaModelSelectionUsesIntent, pluginEngineTask, runControlAction, sessionAgentKind,
+    sessionId, sessionModelMemory, writeSessionAgentSwitchIntent]);
   const changeComposerSelectedFastMode = useCallback((enabled: boolean | 'ultrafast') => {
     if (!canConfigureSessionModel) return;
     if (
       (pluginEngineTask || modelSelectionUsesWindowIntent || orcaModelSelectionUsesIntent || modelSheetAgentKind !== sessionAgentKind || intentChangesAgentLocation(agentSwitchIntent))
       && agentSwitchIntent?.targetAgentKind === modelSheetAgentKind
     ) {
-      void writeSessionAgentSwitchIntent({ ...agentSwitchIntent, fastMode: enabled });
+      const targetIntent = agentSwitchIntent;
+      const targetProviderId = targetIntent.providerId
+        ?? composerDeviceProviders.providers.find((provider) =>
+          (provider.models?.[targetIntent.targetAgentKind] ?? []).some((item) => item.id === targetIntent.model))?.id;
+      void writeSessionAgentSwitchIntent({ ...targetIntent, fastMode: enabled }).then((applied) => {
+        if (applied !== false && targetProviderId && !targetIntent.agentDeviceId && !currentSession?.agentDeviceId) {
+          sessionModelMemory?.setFast?.(targetIntent.targetAgentKind, targetProviderId, targetIntent.model, enabled);
+        }
+      });
       return;
     }
     if (modelSheetAgentKind === sessionAgentKind && !pluginEngineTask) {
+      const activeModel = modelSheetSelection?.model || currentSession?.model;
+      const activeProviderId = modelSheetSelection?.providerId
+        ?? currentSession?.providerId
+        ?? composerDeviceProviders.providers.find((provider) =>
+          (provider.models?.[sessionAgentKind] ?? []).some((item) => item.id === activeModel))?.id;
       void runControlAction(
         () => maker.setFastMode(sessionId, enabled),
         { fastMode: enabled },
         { recover: 'refetch', protectModelSelection: true },
-      );
+      ).then((applied) => {
+        if (applied !== false && activeModel && activeProviderId && !currentSession?.agentDeviceId) {
+          sessionModelMemory?.setFast?.(sessionAgentKind, activeProviderId, activeModel, enabled);
+        }
+      });
     }
-  }, [agentSwitchIntent, canConfigureSessionModel, maker, modelSheetAgentKind, modelSelectionUsesWindowIntent,
-    orcaModelSelectionUsesIntent, pluginEngineTask, runControlAction, sessionAgentKind, sessionId,
-    writeSessionAgentSwitchIntent]);
+  }, [agentSwitchIntent, canConfigureSessionModel, composerDeviceProviders.providers, currentSession, maker, modelSheetAgentKind, modelSelectionUsesWindowIntent,
+    modelSheetSelection?.model, modelSheetSelection?.providerId, orcaModelSelectionUsesIntent, pluginEngineTask, runControlAction, sessionAgentKind, sessionId,
+    sessionModelMemory, writeSessionAgentSwitchIntent]);
   const toggleComposerModelPicker = useCallback(() => {
     if (!canConfigureSessionModel) {
       setModelSheetOpen(false);

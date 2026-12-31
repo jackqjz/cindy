@@ -4690,6 +4690,13 @@ async function createCodexProxyHandle(
     const wsThreadId = selectedThreadIdFromHeaders(ctx.headers);
     const links = new WebSocketModelUsage();
     const pendingGuestUsageRecorders: Array<{ responseId?: string; record: (value: unknown) => void }> = [];
+    const pendingWsServiceTiers: Array<{
+      responseId?: string;
+      sessionId: string | null;
+      model: string | null;
+      requestServiceTier: string | null;
+      observed: boolean;
+    }> = [];
     return codexTextOnlyWebSocketTransforms(
       () => isCodexTextOnly(wsThreadId),
       true,
@@ -4815,7 +4822,21 @@ async function createCodexProxyHandle(
         const context = providerContextForRequest(ctx.headers, isPlainObject(body) && typeof body.model === 'string' ? body.model : '');
         const fastSessionId = context.sessionId ?? guestSessionId;
         const fastProviderId = context.providerId ?? guestProviderId ?? 'openai';
+        const originalServiceTier = isPlainObject(body)
+          ? (responseStringField(body, 'service_tier') ?? responseStringField(body, 'serviceTier'))
+          : null;
         const restricted = restrictSubscriptionRequest(body, fastSessionId, fastProviderId);
+        if (restricted !== null && originalServiceTier && originalServiceTier !== 'default') {
+          log.info('codex subscription fast policy downgraded request service tier', {
+            threadId: wsThreadId,
+            sessionId: fastSessionId ?? null,
+            providerId: fastProviderId ?? null,
+            model: isPlainObject(body) && typeof body.model === 'string' ? body.model : null,
+            requestedServiceTier: originalServiceTier,
+            effectiveServiceTier: 'default',
+            transport: 'websocket',
+          });
+        }
         const sanitizedReasoning = stripUnverifiableWebSocketReasoning(restricted ?? body) ?? restricted;
         const replay = shortenCodexCallIds(sanitizedReasoning ?? body) ?? sanitizedReasoning;
         const next = compactOversizedCodexExec(replay ?? body) ?? replay;
@@ -4827,10 +4848,25 @@ async function createCodexProxyHandle(
           markWebSocketAccessFallback(ctx.headers, Boolean(guestProviderId), fallbackSessionId);
           throw new Error('CODEX_WEBSOCKET_ACCESS_REVOKED');
         }
+        let lateDowngraded = false;
         if (restricted === null && restrictSubscriptionRequest(body, fastSessionId, fastProviderId) !== null) {
           const fittedParsed: unknown = JSON.parse(fitted.toString('utf8'));
           const lateRestricted = restrictSubscriptionRequest(fittedParsed, fastSessionId, fastProviderId);
-          if (lateRestricted !== null) fitted = Buffer.from(JSON.stringify(lateRestricted));
+          if (lateRestricted !== null) {
+            fitted = Buffer.from(JSON.stringify(lateRestricted));
+            lateDowngraded = true;
+            if (originalServiceTier && originalServiceTier !== 'default') {
+              log.info('codex subscription fast policy downgraded request service tier', {
+                threadId: wsThreadId,
+                sessionId: fastSessionId ?? null,
+                providerId: fastProviderId ?? null,
+                model: isPlainObject(body) && typeof body.model === 'string' ? body.model : null,
+                requestedServiceTier: originalServiceTier,
+                effectiveServiceTier: 'default',
+                transport: 'websocket',
+              });
+            }
+          }
         }
         if (bound?.kind === 'collab' && isPlainObject(body) && typeof body.model === 'string') {
           recordObservedSubagentIdentity(ctx.headers, body.model, observedReasoningEffort(body));
@@ -4842,13 +4878,75 @@ async function createCodexProxyHandle(
             pendingGuestUsageRecorders.push({ record: recorder });
           }
         }
-        if (isPlainObject(body) && body.type === 'response.create') links.begin(recordUsage);
+        if (isPlainObject(body) && body.type === 'response.create') {
+          links.begin(recordUsage);
+          if (pendingWsServiceTiers.length >= 32) pendingWsServiceTiers.shift();
+          pendingWsServiceTiers.push({
+            sessionId: fastSessionId ?? null,
+            model: typeof body.model === 'string' ? body.model : null,
+            requestServiceTier: restricted !== null || lateDowngraded ? 'default' : originalServiceTier,
+            observed: false,
+          });
+        }
         return fitted;
       },
       (message) => {
         if (bound?.kind === 'collab' && !bound.attached()) return;
         observeInboundWebSocketFailure(wsThreadId, message, bound?.kind === 'collab');
         observeInboundWebSocketUsage(ctx.headers, wsThreadId, message, links);
+        if (pendingWsServiceTiers.length > 0
+          && message.length > 0 && message.length <= CODEX_USAGE_WS_INSPECT_MAX_BYTES
+          && (message.includes('"response.created"')
+            || message.includes('"response.completed"')
+            || message.includes('"response.incomplete"')
+            || message.includes('"response.failed"')
+            || message.includes('"response.cancelled"')
+            || message.includes('"error"'))) {
+          const parsed = parseJsonObject(message.toString('utf8'));
+          const type = typeof parsed?.type === 'string' ? parsed.type : '';
+          if (parsed && type) {
+            const upstream = readProviderResponseMeta(parsed);
+            if (type === 'response.created') {
+              const entry = pendingWsServiceTiers.find((item) => !item.responseId);
+              if (entry) {
+                if (upstream.responseId) entry.responseId = upstream.responseId;
+                if (upstream.serviceTier && !entry.observed) {
+                  entry.observed = true;
+                  log.info('codex provider service tier observed', {
+                    transport: 'websocket',
+                    threadId: wsThreadId,
+                    sessionId: entry.sessionId,
+                    model: upstream.model ?? entry.model,
+                    requestServiceTier: entry.requestServiceTier,
+                    upstreamServiceTier: upstream.serviceTier,
+                    responseId: upstream.responseId,
+                  });
+                }
+              }
+            } else if (type === 'response.completed' || type === 'response.incomplete'
+              || type === 'response.failed' || type === 'response.cancelled') {
+              const idx = upstream.responseId
+                ? pendingWsServiceTiers.findIndex((item) => item.responseId === upstream.responseId)
+                : -1;
+              const targetIdx = idx >= 0 ? idx : 0;
+              const [entry] = pendingWsServiceTiers.splice(targetIdx, 1);
+              if (entry && !entry.observed && (type === 'response.completed' || type === 'response.incomplete')) {
+                log.info('codex provider service tier observed', {
+                  transport: 'websocket',
+                  threadId: wsThreadId,
+                  sessionId: entry.sessionId,
+                  model: upstream.model ?? entry.model,
+                  requestServiceTier: entry.requestServiceTier,
+                  upstreamServiceTier: upstream.serviceTier,
+                  responseId: upstream.responseId,
+                });
+              }
+            } else if (type === 'error') {
+              const unstartedIdx = pendingWsServiceTiers.findIndex((item) => !item.responseId);
+              if (unstartedIdx >= 0) pendingWsServiceTiers.splice(unstartedIdx, 1);
+            }
+          }
+        }
         if (guestSessionId && pendingGuestUsageRecorders.length > 0
           && message.length > 0 && message.length <= CODEX_USAGE_WS_INSPECT_MAX_BYTES
           && (message.includes('"response.created"')

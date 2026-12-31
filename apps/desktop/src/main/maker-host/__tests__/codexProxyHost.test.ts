@@ -13258,4 +13258,128 @@ describe('custom Codex provider explicit header overrides end-to-end forwarding'
       setCustomProviderKeyReader(() => null);
     }
   });
+
+  it('preserves WebSocket priority service_tier when allowed, logs upstream tier, and logs downgrade when suppressed', async () => {
+    const host = await freshCodexProxyHost();
+    const { BUNDLED_CATALOG } = await import('@cindy/model-providers');
+    const { setActiveCatalog } = await import('../active-catalog.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+    const { createSubscriptionFastPolicy } = await import('../subscription-fast-policy.js');
+    const catalog = structuredClone(BUNDLED_CATALOG);
+    const openai = catalog.providers.find((p) => p.id === 'openai')!;
+    openai.auth = { method: 'oauth', native: 'codex' };
+    setActiveCatalog(catalog);
+
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43211',
+      dispose: vi.fn(async () => undefined),
+    });
+    await host.ensureCodexProxyReady();
+    const proxyOpts = mockState.createAnthropicCompatProxy.mock.calls[0][0] as {
+      webSocketTransforms: (ctx: { url: string; headers: Readonly<Record<string, string>> }) => {
+        outbound: Transform;
+        inbound: Transform;
+      };
+    };
+    const { createWebSocketMessageTransform } = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+
+    const encodeWsText = (obj: unknown, masked: boolean): Buffer => {
+      const payload = Buffer.from(JSON.stringify(obj));
+      const maskFlag = masked ? 0x80 : 0;
+      const len = payload.length;
+      const header = len < 126 ? Buffer.alloc(2 + (masked ? 4 : 0)) : Buffer.alloc(4 + (masked ? 4 : 0));
+      header[0] = 0x81;
+      if (len < 126) {
+        header[1] = maskFlag | len;
+      } else {
+        header[1] = maskFlag | 126;
+        header.writeUInt16BE(len, 2);
+      }
+      return Buffer.concat([header, payload]);
+    };
+
+    const runWsRoundTrip = async (
+      threadId: string,
+      outboundFrame: Record<string, unknown>,
+      inboundFrame: Record<string, unknown>,
+    ): Promise<Record<string, unknown>> => {
+      const { outbound, inbound } = proxyOpts.webSocketTransforms({
+        url: '/backend-api/codex/responses',
+        headers: { 'thread-id': threadId },
+      });
+      const outChunks: Buffer[] = [];
+      outbound.on('data', (chunk) => outChunks.push(chunk));
+      const outDone = once(outbound, 'end');
+      outbound.end(encodeWsText(outboundFrame, true));
+      await outDone;
+
+      let forwardedRaw: Buffer = Buffer.alloc(0);
+      const reader = createWebSocketMessageTransform(true, (decoded) => {
+        forwardedRaw = decoded;
+        return decoded;
+      });
+      reader.resume();
+      const readDone = once(reader, 'end');
+      reader.end(Buffer.concat(outChunks));
+      await readDone;
+
+      inbound.resume();
+      const inDone = once(inbound, 'end');
+      inbound.end(encodeWsText(inboundFrame, false));
+      await inDone;
+
+      return JSON.parse(forwardedRaw.toString('utf8')) as Record<string, unknown>;
+    };
+
+    const sessionId = 'session-ws-service-tier';
+    const threadId = 'thread-ws-service-tier';
+    host.registerComposed(sessionId, threadId, 'PROMPT');
+    setSessionProvider(sessionId, 'openai');
+    const policy = createSubscriptionFastPolicy(sessionId, () => 'openai');
+    policy.onFastModeChanged!(true);
+    mockState.logger.info.mockClear();
+
+    try {
+      const allowedForwarded = await runWsRoundTrip(
+        threadId,
+        { type: 'response.create', model: 'gpt-6.3-astra', service_tier: 'priority', input: [] },
+        { type: 'response.completed', response: { id: 'resp_ws_1', model: 'gpt-6.3-astra', service_tier: 'priority' } },
+      );
+      expect(allowedForwarded.service_tier).toBe('priority');
+      expect(mockState.logger.info).toHaveBeenCalledWith(
+        expect.stringContaining('codex provider service tier observed'),
+      );
+      const allowedLog = mockState.logger.info.mock.calls.map((c) => String(c[0])).join('\n');
+      expect(allowedLog).toContain('transport           : websocket');
+      expect(allowedLog).toContain(`sessionId           : ${sessionId}`);
+      expect(allowedLog).toContain('requestServiceTier  : priority');
+      expect(allowedLog).toContain('upstreamServiceTier : priority');
+
+      policy.onFastModeChanged!(false);
+      mockState.logger.info.mockClear();
+
+      const downgradedForwarded = await runWsRoundTrip(
+        threadId,
+        { type: 'response.create', model: 'gpt-6.3-astra', service_tier: 'priority', input: [] },
+        { type: 'response.completed', response: { id: 'resp_ws_2', model: 'gpt-6.3-astra', service_tier: 'default' } },
+      );
+      expect(downgradedForwarded.service_tier).toBe('default');
+      const downgradedLog = mockState.logger.info.mock.calls.map((c) => String(c[0])).join('\n');
+      expect(downgradedLog).toContain('codex subscription fast policy downgraded request service tier');
+      expect(downgradedLog).toContain(`sessionId            : ${sessionId}`);
+      expect(downgradedLog).toContain('providerId           : openai');
+      expect(downgradedLog).toContain('requestedServiceTier : priority');
+      expect(downgradedLog).toContain('effectiveServiceTier : default');
+      expect(downgradedLog).toContain('transport            : websocket');
+      expect(downgradedLog).toContain('codex provider service tier observed');
+      expect(downgradedLog).toContain('requestServiceTier  : default');
+      expect(downgradedLog).toContain('upstreamServiceTier : default');
+    } finally {
+      policy.onFastModeChanged!(true);
+      host.unregister(sessionId);
+      clearSessionProvider(sessionId);
+      setActiveCatalog(BUNDLED_CATALOG);
+      await host.disposeCodexProxy();
+    }
+  });
 });

@@ -275,6 +275,7 @@ export interface HostRuntimeSelectionDeps {
   };
   readProviderGroupBinding: Parameters<typeof createSubscriptionFastPolicies>[0]['readProviderGroupBinding'];
   readProviderGroup: Parameters<typeof createSubscriptionFastPolicies>[0]['readProviderGroup'];
+  createSubscriptionFastPolicy?: ReturnType<typeof createSubscriptionFastPolicies>['createSubscriptionFastPolicy'];
   modelGroups?: {
     projectBinding(
       sessionId: string,
@@ -327,6 +328,10 @@ export interface HostRuntimeStartPorts {
 type OwnerScope = ReturnType<typeof broadcastTap.captureDataOwnerBroadcastScope> | null;
 
 export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
+  const createSubscriptionFastPolicy = deps.createSubscriptionFastPolicy ?? createSubscriptionFastPolicies(explicitPorts<Parameters<typeof createSubscriptionFastPolicies>[0]>({
+    readProviderGroupBinding: deps.readProviderGroupBinding,
+    readProviderGroup: deps.readProviderGroup,
+  })).createSubscriptionFastPolicy;
   const maker = () => deps.getMaker();
   const choiceScope = () => {
     const db = getCurrentDbClientSnapshot();
@@ -555,6 +560,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   };
   const agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps = explicitPorts<MakerSessionAgentSwitchHandlerDeps>({
     enableFailedSwitchWithdrawal: false,
+    createSubscriptionFastPolicy: (...args) => createSubscriptionFastPolicy(...args),
     resolveProviderGroupTarget: undefined,
     clearProviderGroupBinding: undefined,
     assertStoredLocalModelAvailable: undefined,
@@ -840,6 +846,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     listSshCodexProviders: async () => throwRemoteTargetUnavailable('ssh', REMOTE_EXECUTION_UNSUPPORTED),
     getCodexProxyAuthInjectionState: () => deps.codexProxyAuthInjectionState(),
     recordSessionContextSnapshot: recordHostContextSnapshot,
+    createSubscriptionFastPolicy: (...args) => createSubscriptionFastPolicy(...args),
   });
   const handleSetModel = createHandleSetModel(ports);
 
@@ -1041,10 +1048,6 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     closeSession: (...args: Parameters<Maker['closeSession']>) => maker().closeSession(...args),
     closeSessionIfCurrent: (...args: Parameters<Maker['closeSessionIfCurrent']>) => maker().closeSessionIfCurrent(...args),
   };
-  const { createSubscriptionFastPolicy } = createSubscriptionFastPolicies(explicitPorts<Parameters<typeof createSubscriptionFastPolicies>[0]>({
-    readProviderGroupBinding: deps.readProviderGroupBinding,
-    readProviderGroup: deps.readProviderGroup,
-  }));
   const updateSavedScheduledAxis = createUpdateSavedScheduledAxis(explicitPorts<Parameters<typeof createUpdateSavedScheduledAxis>[0]>({
     readUsableAgentDeviceProviders, updateScheduledPreference, getDesktopProviderService: providerService,
     admitPluginEngineTarget: admitLocalPluginEngineSwitchTarget,

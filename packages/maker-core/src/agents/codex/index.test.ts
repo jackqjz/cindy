@@ -9077,6 +9077,22 @@ describe('CodexAgent fast mode service tier', () => {
     expect((done?.data as { usage?: { segments?: unknown[] } }).usage?.segments).toEqual([
       expect.objectContaining({ inputTokens: 20, outputTokens: 10, priceVariant: 'standard' }),
     ]);
+    expect(handle.getFastMode?.()).toBe(true);
+
+    let secondTurnTier: unknown;
+    host.request.mockImplementation(async (method, params) => {
+      if (method === Method.TurnStart) {
+        secondTurnTier = (params as { serviceTier?: unknown }).serviceTier;
+        queueMicrotask(() => {
+          handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-after-lock' } });
+          handlers.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-after-lock', status: 'completed' } });
+        });
+        return { turn: { id: 'turn-after-lock' }, serviceTier: 'fast' };
+      }
+      return {};
+    });
+    await handle.send({ type: 'user', content: 'next turn uses fast' });
+    expect(secondTurnTier).toBe('fast');
     await handle.close();
   });
 
@@ -9464,6 +9480,68 @@ describe('CodexAgent thread/settings/update channel', () => {
 
     expect(handle.getFastMode?.()).toBe(false);
     expect(handle.model).toBe('gpt-5.4-codex');
+    await handle.close();
+  });
+
+  it('preserves fast mode across partial, other-thread, and pre-dispatch thread/settings/updated notifications', async () => {
+    const effortUpdateGate = deferred<Record<string, never>>();
+    const agent = new CodexAgent(createDeps());
+    let settingsCallCount = 0;
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.ThreadStart) {
+        return {
+          thread: { id: 'start-thread-id' },
+          model: 'gpt-5.4',
+          modelProvider: 'openai',
+          cwd: '/repo',
+          serviceTier: 'fast',
+        };
+      }
+      if (method === Method.ThreadSettingsUpdate) {
+        settingsCallCount += 1;
+        if (settingsCallCount === 2) return effortUpdateGate.promise;
+        return {};
+      }
+      return undefined;
+    });
+    const handle = await agent.startSession({
+      sessionId: 's-settings-notif-guards',
+      model: 'gpt-5.4',
+      fastMode: true,
+      workingDir: '/repo',
+    });
+    expect(handle.getFastMode?.()).toBe(true);
+
+    host.getThreadHandlers()?.threadSettingsUpdated?.({
+      threadId: 'start-thread-id',
+      threadSettings: { effort: 'high' },
+    });
+    expect(handle.getFastMode?.()).toBe(true);
+
+    host.getThreadHandlers()?.threadSettingsUpdated?.({
+      threadId: 'other-subagent-thread',
+      threadSettings: { serviceTier: null, model: 'gpt-5.4-mini' },
+    });
+    expect(handle.getFastMode?.()).toBe(true);
+    expect(handle.model).toBe('gpt-5.4');
+
+    await handle.setFastMode?.(false);
+    expect(handle.getFastMode?.()).toBe(false);
+
+    const pendingEffort = handle.setEffort?.('low');
+    await waitForExpectation(() => expect(settingsCallCount).toBe(2));
+    const pendingFast = handle.setFastMode?.(true);
+    expect(handle.getFastMode?.()).toBe(true);
+
+    host.getThreadHandlers()?.threadSettingsUpdated?.({
+      threadId: 'start-thread-id',
+      threadSettings: { effort: 'low', serviceTier: null },
+    });
+    expect(handle.getFastMode?.()).toBe(true);
+
+    effortUpdateGate.resolve({});
+    await Promise.all([pendingEffort, pendingFast]);
+    expect(handle.getFastMode?.()).toBe(true);
     await handle.close();
   });
 
